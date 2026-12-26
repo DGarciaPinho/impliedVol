@@ -1,0 +1,2 @@
+# Linhas originais da B3: preservar CRLF.
+tests/quotes.txt -text
