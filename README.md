@@ -5,8 +5,6 @@ Superfície de volatilidade de opções da B3, a partir de dados públicos.
 Pergunta do projeto: no Brasil, a volatilidade implícita prevê a realizada, ou o mercado
 cobra um prêmio sistemático?
 
-Teoria e justificativa das decisões: [docs/teoria.md](docs/teoria.md).
-
 ## Estado
 
 - [x] Importador do COTAHIST (download, validação, Parquet) e cadeia de opções em SQL
