@@ -3,8 +3,8 @@
 import polars as pl
 
 from volb3 import _engine
-
-DAYS_PER_YEAR = 365  # dias corridos; a base 252 depende do calendário de feriados
+from volb3.calendar import BUSINESS_DAYS_PER_YEAR, business_days
+from volb3.rates import discount_factors
 
 # Para o termo, importa o erro em reais frente ao nível do ativo.
 MAX_FORWARD_ERROR = 0.0025
@@ -17,12 +17,14 @@ MIN_SPREAD_ALLOWANCE = 0.10
 GROUP = ["date", "expiry"]
 
 
-def usable_quotes(chain: pl.DataFrame, rate: float) -> pl.DataFrame:
-    """Opções europeias vivas, negociadas e com oferta nos dois lados."""
-    years = pl.col("calendar_days") / DAYS_PER_YEAR
-    return chain.filter(
-        "european", "has_quote", "is_traded", pl.col("calendar_days") > 0
-    ).with_columns(years.alias("years"), (-rate * years).exp().alias("discount"))
+def usable_quotes(chain: pl.DataFrame, curve: pl.DataFrame) -> pl.DataFrame:
+    """Opções europeias vivas, negociadas e com oferta nos dois lados, já com desconto."""
+    quotes = chain.filter("european", "has_quote", "is_traded", pl.col("expiry") > pl.col("date"))
+    days = business_days(quotes["date"].to_numpy(), quotes["expiry"].to_numpy())
+    quotes = quotes.with_columns(pl.Series("business_days", days, dtype=pl.Int64)).with_columns(
+        (pl.col("business_days") / BUSINESS_DAYS_PER_YEAR).alias("years")
+    )
+    return discount_factors(quotes, curve).drop_nulls("discount")
 
 
 def implied_forwards(quotes: pl.DataFrame) -> pl.DataFrame:
@@ -66,9 +68,9 @@ def _vols(options: pl.DataFrame, price: str) -> tuple[pl.Series, pl.Series]:
     return pl.Series(vols).fill_nan(None), status
 
 
-def smile(chain: pl.DataFrame, rate: float) -> pl.DataFrame:
-    """Volatilidade implícita das opções OTM. `rate` é contínua e anual."""
-    quotes = usable_quotes(chain, rate)
+def smile(chain: pl.DataFrame, curve: pl.DataFrame) -> pl.DataFrame:
+    """Volatilidade implícita das opções OTM, em base 252."""
+    quotes = usable_quotes(chain, curve)
     otm = pl.when(pl.col("kind") == "call").then(pl.col("strike") >= pl.col("forward"))
     allowance = pl.max_horizontal(pl.lit(MIN_SPREAD_ALLOWANCE), MAX_RELATIVE_SPREAD * pl.col("mid"))
     options = (

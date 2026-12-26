@@ -1,4 +1,4 @@
-"""Linha de comando: `volb3 import`, `volb3 summary` e `volb3 smile`."""
+"""Linha de comando: `volb3 import`, `rates`, `summary` e `smile`."""
 
 import argparse
 from datetime import date
@@ -8,7 +8,9 @@ import polars as pl
 
 from volb3.chain import load_chain
 from volb3.cotahist import read_zip
-from volb3.download import fetch_year
+from volb3.download import fetch_rates, fetch_year
+from volb3.rates import load_curve
+from volb3.rates import read_zip as read_rates
 from volb3.smile import smile
 
 
@@ -20,6 +22,24 @@ def import_years(args: argparse.Namespace) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         quotes.write_parquet(target)
         print(f"{year}: {quotes['date'].n_unique()} pregões, {quotes.height} linhas -> {target}")
+
+
+def import_rates(args: argparse.Namespace) -> None:
+    processed = args.data / "processed"
+    for year in args.years:
+        quotes = pl.read_parquet(processed / args.ticker / f"{year}.parquet", columns=["date"])
+        days = quotes["date"].unique().sort().to_list()
+        curves = []
+        for day in days:
+            archive = fetch_rates(day, args.data / "raw")
+            curve = read_rates(archive)
+            if curve["date"].unique().to_list() != [day]:
+                raise SystemExit(f"{archive} não contém a curva de {day}")
+            curves.append(curve)
+        target = processed / "rates" / f"{year}.parquet"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        pl.concat(curves).write_parquet(target)
+        print(f"{year}: {len(days)} curvas -> {target}")
 
 
 def summary(args: argparse.Namespace) -> None:
@@ -40,14 +60,14 @@ def summary(args: argparse.Namespace) -> None:
 
 def show_smile(args: argparse.Namespace) -> None:
     chain = load_chain(args.data / "processed", args.ticker)
-    result = smile(chain.filter(pl.col("date") == args.date), args.rate)
+    result = smile(chain.filter(pl.col("date") == args.date), load_curve(args.data / "processed"))
     if result.is_empty():
         raise SystemExit(f"sem cotações suficientes de {args.ticker} em {args.date}")
     columns = ["ticker", "kind", "strike", "mid", "iv_bid", "iv", "iv_ask", "iv_status"]
     for (expiry,), group in result.group_by("expiry", maintain_order=True):
         first = group.row(0, named=True)
         print(
-            f"\n{expiry} ({first['calendar_days']} dias) termo={first['forward']:.2f} "
+            f"\n{expiry} ({first['business_days']} dias úteis) termo={first['forward']:.2f} "
             f"pares={first['pairs']} compatíveis={first['pairs_consistent']:.0%}"
         )
         with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_hide_dataframe_shape=True, float_precision=4):
@@ -65,14 +85,17 @@ def main() -> None:
     importer.add_argument("--refresh", action="store_true", help="baixa de novo")
     importer.set_defaults(run=import_years)
 
+    rater = commands.add_parser("rates", help="baixa a curva DI x pré de cada pregão importado")
+    rater.add_argument("years", type=int, nargs="+")
+    rater.add_argument("--ticker", default="BOVA11", help="ativo cujos pregões serão usados")
+    rater.set_defaults(run=import_rates)
+
     summarizer = commands.add_parser("summary", help="resume a cadeia de opções")
     summarizer.add_argument("--ticker", default="BOVA11")
     summarizer.set_defaults(run=summary)
 
     smiler = commands.add_parser("smile", help="volatilidade implícita de um pregão")
     smiler.add_argument("date", type=date.fromisoformat, help="AAAA-MM-DD")
-    # Sem valor padrão: uma taxa embutida ficaria velha sem ninguém perceber.
-    smiler.add_argument("--rate", type=float, required=True, help="contínua anual, ex.: 0.14")
     smiler.add_argument("--ticker", default="BOVA11")
     smiler.set_defaults(run=show_smile)
 

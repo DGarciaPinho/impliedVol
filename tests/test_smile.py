@@ -6,12 +6,15 @@ import pytest
 from volb3 import _engine
 from volb3.smile import implied_forwards, smile, usable_quotes
 
-RATE, DAYS, FORWARD, VOL = 0.14, 23, 165.3, 0.18
+RATE, DAYS, FORWARD, VOL = 0.14, 15, 165.3, 0.18  # DAYS em dias úteis
+CURVE = pl.DataFrame(
+    {"date": [date(2026, 12, 23)], "calendar_days": [365], "business_days": [252], "rate": [RATE]}
+)
 
 
 def make_chain(strikes=range(150, 181, 5), half_spread=0.02):
-    years = DAYS / 365
-    discount = 2.718281828459045 ** (-RATE * years)
+    years = DAYS / 252
+    discount = (1 + RATE) ** -years
     rows = []
     for strike in strikes:
         for kind in ("call", "put"):
@@ -20,7 +23,6 @@ def make_chain(strikes=range(150, 181, 5), half_spread=0.02):
                 {
                     "date": date(2026, 12, 23),
                     "expiry": date(2027, 1, 15),
-                    "calendar_days": DAYS,
                     "kind": kind,
                     "strike": float(strike),
                     "european": True,
@@ -43,7 +45,7 @@ def shift(chain, kind, strike, amount):
 
 
 def test_recovers_forward_and_flat_smile():
-    result = smile(make_chain(), RATE)
+    result = smile(make_chain(), CURVE)
     assert result["forward"].unique().to_list() == pytest.approx([FORWARD])
     assert result.height == 7  # uma opção por strike: só o lado OTM
     assert result["iv"].to_list() == pytest.approx([VOL] * 7)
@@ -52,17 +54,17 @@ def test_recovers_forward_and_flat_smile():
 
 def test_one_stale_pair_does_not_move_forward():
     chain = shift(make_chain(), "call", 155.0, 3.0)
-    forwards = implied_forwards(usable_quotes(chain, RATE)).row(0, named=True)
+    forwards = implied_forwards(usable_quotes(chain, CURVE)).row(0, named=True)
     assert forwards["forward"] == pytest.approx(FORWARD)
     assert forwards["pairs_consistent"] == pytest.approx(6 / 7)
 
 
 def test_wide_spreads_and_american_options_are_left_out():
     wide = make_chain(half_spread=2.0)
-    assert smile(wide, RATE).is_empty()
+    assert smile(wide, CURVE).is_empty()
     american = make_chain().with_columns(pl.lit(False).alias("european"))
-    assert smile(american, RATE).is_empty()
+    assert smile(american, CURVE).is_empty()
 
 
 def test_too_few_pairs_gives_no_forward():
-    assert smile(make_chain(strikes=(160, 165)), RATE).is_empty()
+    assert smile(make_chain(strikes=(160, 165)), CURVE).is_empty()
