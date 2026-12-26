@@ -1,0 +1,87 @@
+"""Da cadeia de opções ao sorriso: filtro de spread, termo por paridade e volatilidade."""
+
+import polars as pl
+
+from volb3 import _engine
+
+DAYS_PER_YEAR = 365  # dias corridos; a base 252 depende do calendário de feriados
+
+# Para o termo, importa o erro em reais frente ao nível do ativo.
+MAX_FORWARD_ERROR = 0.0025
+MIN_PAIRS = 3
+# Para a volatilidade, importa o spread relativo ao preço da opção. O piso em reais
+# evita eliminar opções baratas, em que poucos centavos já são um spread grande.
+MAX_RELATIVE_SPREAD = 0.20
+MIN_SPREAD_ALLOWANCE = 0.10
+
+GROUP = ["date", "expiry"]
+
+
+def usable_quotes(chain: pl.DataFrame, rate: float) -> pl.DataFrame:
+    """Opções europeias vivas, negociadas e com oferta nos dois lados."""
+    years = pl.col("calendar_days") / DAYS_PER_YEAR
+    return chain.filter(
+        "european", "has_quote", "is_traded", pl.col("calendar_days") > 0
+    ).with_columns(years.alias("years"), (-rate * years).exp().alias("discount"))
+
+
+def implied_forwards(quotes: pl.DataFrame) -> pl.DataFrame:
+    """Termo de cada dia e vencimento pela paridade: F = K + (C - P) / D."""
+    columns = [*GROUP, "strike", "bid", "ask", "mid"]
+    calls = quotes.filter(pl.col("kind") == "call").select(*columns, "discount")
+    puts = quotes.filter(pl.col("kind") == "put").select(columns)
+    spreads = pl.col("ask") - pl.col("bid") + pl.col("ask_put") - pl.col("bid_put")
+    pairs = (
+        calls.join(puts, on=[*GROUP, "strike"], suffix="_put")
+        .with_columns(
+            (pl.col("strike") + (pl.col("mid") - pl.col("mid_put")) / pl.col("discount")).alias(
+                "candidate"
+            ),
+            (spreads / 2 / pl.col("discount")).alias("error"),
+        )
+        .filter(pl.col("error") <= MAX_FORWARD_ERROR * pl.col("strike"))
+    )
+    # Mediana: um par com cotação velha não arrasta o resultado, como faria na média.
+    forward = pl.col("candidate").median()
+    return (
+        pairs.group_by(GROUP)
+        .agg(
+            forward.alias("forward"),
+            pl.len().alias("pairs"),
+            ((pl.col("candidate") - forward).abs() <= pl.col("error"))
+            .mean()
+            .alias("pairs_consistent"),
+        )
+        .filter(pl.col("pairs") >= MIN_PAIRS)
+        .sort(GROUP)
+    )
+
+
+def _vols(options: pl.DataFrame, price: str) -> tuple[pl.Series, pl.Series]:
+    vols, codes = _engine.implied_vols(
+        *(options[c].to_numpy() for c in (price, "forward", "strike", "years", "discount")),
+        (options["kind"] == "call").to_numpy(),
+    )
+    status = pl.Series([_engine.STATUS[code] for code in codes], dtype=pl.String)
+    return pl.Series(vols).fill_nan(None), status
+
+
+def smile(chain: pl.DataFrame, rate: float) -> pl.DataFrame:
+    """Volatilidade implícita das opções OTM. `rate` é contínua e anual."""
+    quotes = usable_quotes(chain, rate)
+    otm = pl.when(pl.col("kind") == "call").then(pl.col("strike") >= pl.col("forward"))
+    allowance = pl.max_horizontal(pl.lit(MIN_SPREAD_ALLOWANCE), MAX_RELATIVE_SPREAD * pl.col("mid"))
+    options = (
+        quotes.join(implied_forwards(quotes), on=GROUP)
+        .filter(otm.otherwise(pl.col("strike") < pl.col("forward")))
+        # A folga absorve o arredondamento binário: 0.13 - 0.03 é maior que 0.10.
+        .filter(pl.col("ask") - pl.col("bid") <= allowance + 1e-9)
+    )
+    iv, status = _vols(options, "mid")
+    return options.with_columns(
+        (pl.col("strike") / pl.col("forward")).log().alias("log_moneyness"),
+        iv.alias("iv"),
+        _vols(options, "bid")[0].alias("iv_bid"),
+        _vols(options, "ask")[0].alias("iv_ask"),
+        status.alias("iv_status"),
+    ).with_columns((pl.col("iv") ** 2 * pl.col("years")).alias("total_variance"))

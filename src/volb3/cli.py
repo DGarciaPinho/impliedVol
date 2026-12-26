@@ -1,0 +1,80 @@
+"""Linha de comando: `volb3 import`, `volb3 summary` e `volb3 smile`."""
+
+import argparse
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+
+from volb3.chain import load_chain
+from volb3.cotahist import read_zip
+from volb3.download import fetch_year
+from volb3.smile import smile
+
+
+def import_years(args: argparse.Namespace) -> None:
+    for year in args.years:
+        archive = fetch_year(year, args.data / "raw", args.refresh)
+        quotes = read_zip(archive, args.ticker)
+        target = args.data / "processed" / args.ticker / f"{year}.parquet"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        quotes.write_parquet(target)
+        print(f"{year}: {quotes['date'].n_unique()} pregões, {quotes.height} linhas -> {target}")
+
+
+def summary(args: argparse.Namespace) -> None:
+    chain = load_chain(args.data / "processed", args.ticker)
+    by_year = (
+        chain.group_by(pl.col("date").dt.year().alias("ano"))
+        .agg(
+            pl.col("date").n_unique().alias("pregoes"),
+            pl.len().alias("opcoes"),
+            pl.col("european").mean().round(3).alias("frac_europeias"),
+            pl.col("is_traded").mean().round(3).alias("frac_10_negocios"),
+            pl.col("has_quote").mean().round(3).alias("frac_bid_ask"),
+        )
+        .sort("ano")
+    )
+    print(by_year)
+
+
+def show_smile(args: argparse.Namespace) -> None:
+    chain = load_chain(args.data / "processed", args.ticker)
+    result = smile(chain.filter(pl.col("date") == args.date), args.rate)
+    if result.is_empty():
+        raise SystemExit(f"sem cotações suficientes de {args.ticker} em {args.date}")
+    columns = ["ticker", "kind", "strike", "mid", "iv_bid", "iv", "iv_ask", "iv_status"]
+    for (expiry,), group in result.group_by("expiry", maintain_order=True):
+        first = group.row(0, named=True)
+        print(
+            f"\n{expiry} ({first['calendar_days']} dias) termo={first['forward']:.2f} "
+            f"pares={first['pairs']} compatíveis={first['pairs_consistent']:.0%}"
+        )
+        with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_hide_dataframe_shape=True, float_precision=4):
+            print(group.select(columns))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="volb3")
+    parser.add_argument("--data", type=Path, default=Path("data"), help="pasta de dados")
+    commands = parser.add_subparsers(required=True)
+
+    importer = commands.add_parser("import", help="baixa e processa anos do COTAHIST")
+    importer.add_argument("years", type=int, nargs="+")
+    importer.add_argument("--ticker", default="BOVA11")
+    importer.add_argument("--refresh", action="store_true", help="baixa de novo")
+    importer.set_defaults(run=import_years)
+
+    summarizer = commands.add_parser("summary", help="resume a cadeia de opções")
+    summarizer.add_argument("--ticker", default="BOVA11")
+    summarizer.set_defaults(run=summary)
+
+    smiler = commands.add_parser("smile", help="volatilidade implícita de um pregão")
+    smiler.add_argument("date", type=date.fromisoformat, help="AAAA-MM-DD")
+    # Sem valor padrão: uma taxa embutida ficaria velha sem ninguém perceber.
+    smiler.add_argument("--rate", type=float, required=True, help="contínua anual, ex.: 0.14")
+    smiler.add_argument("--ticker", default="BOVA11")
+    smiler.set_defaults(run=show_smile)
+
+    args = parser.parse_args()
+    args.run(args)
