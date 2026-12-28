@@ -25,6 +25,7 @@ uv run volb3 import 2025 2026   # --refresh baixa de novo o ano corrente
 uv run volb3 summary
 uv run volb3 rates 2025 2026    # curva DI de cada pregão; demora, a B3 limita os pedidos
 uv run volb3 smile 2026-12-23
+uv run volb3 dashboard          # painel no navegador, só neste computador
 uv run pytest
 ```
 

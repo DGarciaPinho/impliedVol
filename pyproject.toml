@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "Superfície de volatilidade de opções da B3"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["duckdb>=1.4", "numpy>=2.1", "polars>=1.30"]
+dependencies = [
+    "duckdb>=1.4",
+    "numpy>=2.1",
+    "plotly>=6",
+    "polars>=1.30",
+    "streamlit>=1.46",
+]
 
 [project.scripts]
 volb3 = "volb3.cli:main"

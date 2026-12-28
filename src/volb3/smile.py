@@ -87,3 +87,27 @@ def smile(chain: pl.DataFrame, curve: pl.DataFrame) -> pl.DataFrame:
         _vols(options, "ask")[0].alias("iv_ask"),
         status.alias("iv_status"),
     ).with_columns((pl.col("iv") ** 2 * pl.col("years")).alias("total_variance"))
+
+
+def atm_vols(options: pl.DataFrame) -> pl.DataFrame:
+    """Resumo de cada sorriso, com a volatilidade no dinheiro (strike igual ao termo).
+
+    Interpola a variância total em log-moneyness entre as duas opções vizinhas. Se só há
+    opções de um lado do termo, fica nula: não extrapolamos.
+    """
+    k, w = pl.col("log_moneyness"), pl.col("total_variance")
+    # Abaixo do termo só há puts, e acima só calls: os vizinhos são o último e o primeiro.
+    k_put, w_put = (c.filter(k < 0).last() for c in (k, w))
+    k_call, w_call = (c.filter(k >= 0).first() for c in (k, w))
+    atm_variance = w_put + (w_call - w_put) * -k_put / (k_call - k_put)
+    return (
+        options.drop_nulls("total_variance")
+        .sort(*GROUP, "log_moneyness")
+        .group_by(GROUP, maintain_order=True)
+        .agg(
+            pl.col("business_days", "forward", "pairs", "pairs_consistent").first(),
+            (pl.col("discount") ** (-1 / pl.col("years")) - 1).first().alias("rate"),
+            pl.len().alias("options"),
+            (atm_variance / pl.col("years").first()).sqrt().alias("atm_iv"),
+        )
+    )

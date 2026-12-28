@@ -1,7 +1,10 @@
-"""Linha de comando: `volb3 import`, `rates`, `summary` e `smile`."""
+"""Linha de comando: `volb3 import`, `rates`, `summary`, `smile` e `dashboard`."""
 
 import argparse
+import subprocess
+import sys
 from datetime import date
+from importlib.resources import files
 from pathlib import Path
 
 import polars as pl
@@ -74,6 +77,19 @@ def show_smile(args: argparse.Namespace) -> None:
             print(group.select(columns))
 
 
+def dashboard(args: argparse.Namespace) -> None:
+    script = str(files("volb3").joinpath("dashboard.py"))
+    options = ["--server.address=localhost", "--browser.gatherUsageStats=false"]
+    options += ["--server.showEmailPrompt=false", "--client.toolbarMode=minimal"]
+    command = [sys.executable, "-m", "streamlit", "run", script, *options]
+    command += ["--", str(args.data / "processed")]
+    try:
+        code = subprocess.run(command, check=False).returncode
+    except KeyboardInterrupt:
+        return
+    raise SystemExit(code)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="volb3")
     parser.add_argument("--data", type=Path, default=Path("data"), help="pasta de dados")
@@ -98,6 +114,9 @@ def main() -> None:
     smiler.add_argument("date", type=date.fromisoformat, help="AAAA-MM-DD")
     smiler.add_argument("--ticker", default="BOVA11")
     smiler.set_defaults(run=show_smile)
+
+    viewer = commands.add_parser("dashboard", help="abre o painel no navegador")
+    viewer.set_defaults(run=dashboard)
 
     args = parser.parse_args()
     args.run(args)

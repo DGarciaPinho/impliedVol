@@ -4,7 +4,7 @@ import polars as pl
 import pytest
 
 from volb3 import _engine
-from volb3.smile import implied_forwards, smile, usable_quotes
+from volb3.smile import atm_vols, implied_forwards, smile, usable_quotes
 
 RATE, DAYS, FORWARD, VOL = 0.14, 15, 165.3, 0.18  # DAYS em dias úteis
 CURVE = pl.DataFrame(
@@ -68,3 +68,22 @@ def test_wide_spreads_and_american_options_are_left_out():
 
 def test_too_few_pairs_gives_no_forward():
     assert smile(make_chain(strikes=(160, 165)), CURVE).is_empty()
+
+
+def test_atm_vol_and_rate_of_flat_smile():
+    row = atm_vols(smile(make_chain(), CURVE)).row(0, named=True)
+    assert row["atm_iv"] == pytest.approx(VOL)
+    assert row["rate"] == pytest.approx(RATE)
+    assert row["options"] == 7
+
+
+def test_atm_vol_interpolates_total_variance():
+    options = smile(make_chain(), CURVE).with_columns(
+        (0.002 + 0.01 * pl.col("log_moneyness")).alias("total_variance")
+    )
+    assert atm_vols(options)["atm_iv"][0] == pytest.approx((0.002 / (DAYS / 252)) ** 0.5)
+
+
+def test_atm_vol_is_null_without_both_sides():
+    puts = smile(make_chain(), CURVE).filter(pl.col("kind") == "put")
+    assert atm_vols(puts)["atm_iv"].to_list() == [None]
